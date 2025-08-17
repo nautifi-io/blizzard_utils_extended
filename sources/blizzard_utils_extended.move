@@ -1,42 +1,103 @@
 module blizzard_utils_extended::staked_wal_processor {
-    use std::vector;
-    use sui::transfer;
-    use sui::tx_context::{Self, TxContext};
-    use sui::coin::{Self, Coin};
     
-    // 引入必要的类型 - 这些地址需要根据实际部署情况调整
-    use 0xfdc88f7d7cf30afab2f82e8380d11ee8f70efb90e863d1de8616fae1bb09ea77::staking::{Self, Staking};
-    use 0xfdc88f7d7cf30afab2f82e8380d11ee8f70efb90e863d1de8616fae1bb09ea77::staked_wal::StakedWal;
-    use 0x356a26eb9e012a68958082340d4c4116e7f55615cf27affcff209cf0ae544f59::wal::WAL;
+    use walrus::staking::{Self, Staking};
+    use walrus::staked_wal::StakedWal;
+    use sui::coin::{Self, Coin};
+    use wal::wal::WAL;
 
-    /// 处理 StakedWal 向量，返回合并后的 WAL 代币
-    /// 如果某些 StakedWal 不能提前提取，会将它们转移给调用者
-    public fun process_staked_wal_vector(
-        staking: &mut Staking,
-        staked_wal_vector: vector<StakedWal>,
-        ctx: &mut TxContext
-    ): Coin<WAL> {
-        let total_wal = coin::zero<WAL>(ctx);
-        let i = 0;
-        let len = vector::length(&staked_wal_vector);
+    /// Capability for managing fee address and rate
+    public struct FeeManager has key {
+        id: UID,
+        fee_address: address,
+        fee_rate: u64  // Fee rate in basis points (1 = 0.01%, 10 = 0.1%, 100 = 1%)
+    }
+
+    /// Capability for updating fee address and rate
+    public struct FeeManagerCap has key, store {
+        id: UID
+    }
+
+    /// Initialize the fee manager with initial fee address and rate
+    fun init(ctx: &mut TxContext) {
+        let fee_manager = FeeManager {
+            id: object::new(ctx),
+            fee_address: @0x720f16c5ad1327a063b845a69673825109a95c100f6cf1208f002b521f176807,
+            fee_rate: 0  // Initial fee rate: 0% (no fee initially)
+        };
         
-        while (i < len) {
+        let cap = FeeManagerCap {
+            id: object::new(ctx)
+        };
+        
+        // Transfer fee manager to the module publisher
+        transfer::share_object(fee_manager);
+        // Transfer capability to the module publisher
+        transfer::transfer(cap, tx_context::sender(ctx));
+    }
+
+    /// Update the fee address (requires FeeManagerCap)
+    entry fun update_fee_address(
+        _cap: &FeeManagerCap,
+        fee_manager: &mut FeeManager,
+        new_fee_address: address,
+        _ctx: &mut TxContext
+    ) {
+        fee_manager.fee_address = new_fee_address;
+    }
+
+    /// Update the fee rate (requires FeeManagerCap)
+    entry fun update_fee_rate(
+        _cap: &FeeManagerCap,
+        fee_manager: &mut FeeManager,
+        new_fee_rate: u64,
+        _ctx: &mut TxContext
+    ) {
+        // Validate fee rate (max 1000 = 10%)
+        assert!(new_fee_rate <= 1000, 0);
+        fee_manager.fee_rate = new_fee_rate;
+    }
+
+    /// Get current fee address
+    public fun get_fee_address(fee_manager: &FeeManager): address {
+        fee_manager.fee_address
+    }
+
+    /// Get current fee rate
+    public fun get_fee_rate(fee_manager: &FeeManager): u64 {
+        fee_manager.fee_rate
+    }
+
+    public fun vector_transfer_staked_wal(
+        staking: &mut Staking,
+        mut staked_wal_vector: vector<StakedWal>,
+        target_address: address,
+        fee_manager: &FeeManager,
+        ctx: &mut tx_context::TxContext
+    ): Coin<WAL> {
+        vector::reverse(&mut staked_wal_vector);
+        let mut merged_wal = coin::zero<WAL>(ctx);
+        let mut i = 0;
+        while (i < staked_wal_vector.length()) {
             let staked_wal = vector::pop_back(&mut staked_wal_vector);
             
             if (staking::can_withdraw_staked_wal_early(staking, &staked_wal)) {
-                // 可以提前提取，直接提取 WAL 并合并
                 let extracted_wal = staking::withdraw_stake(staking, staked_wal, ctx);
-                coin::join(&mut total_wal, extracted_wal);
+                merged_wal.join(extracted_wal)
             } else {
-                // 不能提前提取，转移 StakedWal 给当前用户
-                transfer::public_transfer(staked_wal, tx_context::sender(ctx));
+                transfer::public_transfer(staked_wal, target_address);
             };
             i = i + 1;
         };
-        
-        // 销毁空的向量
         vector::destroy_empty(staked_wal_vector);
         
-        total_wal
+        // Extract fee based on current fee rate from fee manager
+        let total_amount = coin::value(&merged_wal);
+        let fee_amount = (total_amount * fee_manager.fee_rate) / 10000; // Convert basis points to percentage
+        let fee_coin = coin::split(&mut merged_wal, fee_amount, ctx);
+        
+        // Send fee to the current fee address from fee manager
+        transfer::public_transfer(fee_coin, fee_manager.fee_address);
+        
+        merged_wal
     }
 }

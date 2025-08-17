@@ -6,7 +6,9 @@ authors = ["nautifi-io"]
 license = "MIT"
 
 [dependencies]
-Sui = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/sui-framework", rev = "framework/testnet" }
+Sui = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/sui-framework", rev = "testnet-v1.51.1" }
+Walrus = { git = "https://github.com/MystenLabs/walrus.git", rev = "main", subdir = "mainnet-contracts/walrus" }
+WAL = { git = "https://github.com/MystenLabs/walrus.git", rev = "main", subdir = "mainnet-contracts/wal" }
 
 [addresses]
-blizzard_utils_extended = "0x0"
+blizzard_utils_extended = "0x25645eb8a0f2abb999d0d3ac2d992048f88d97e65d37a33fdb7f14a46d2523e2"
